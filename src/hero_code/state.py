@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import fcntl
 import json
+import os
 import re
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from .config import state_home
 from .models import Harness, Session
@@ -31,6 +34,34 @@ class StateStore:
         self.root = root or state_home()
         self.path = self.root / "sessions.json"
 
+    def _ensure_root(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        # mkdir's `mode` is ignored if the dir already exists; chmod explicitly
+        # so state created under a permissive umask gets tightened on next op.
+        os.chmod(self.root, 0o700)
+
+    @contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Serialize concurrent state mutations across processes.
+
+        Uses a separate lock file (rather than locking sessions.json directly)
+        because `save()` atomically replaces the data file via rename, which
+        would drop any lock held on the old inode.
+        """
+        self._ensure_root()
+        lock_path = self.root / ".state.lock"
+        # Open with O_CLOEXEC to avoid leaking the fd into spawned tmux
+        # sessions. Mode 0o600 since the file just holds the lock.
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
     def load(self) -> dict[str, Any]:
         if not self.path.exists():
             return {"next_number": 1, "sessions": []}
@@ -43,9 +74,15 @@ class StateStore:
         return data
 
     def save(self, data: dict[str, Any]) -> None:
-        self.root.mkdir(parents=True, exist_ok=True)
+        self._ensure_root()
         tmp = self.path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        # Create with 0o600 before writing so the file is never visible to
+        # other users even briefly. write_text on an existing file preserves
+        # the existing mode, so the chmod on the touched file is enough.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as handle:
+            handle.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        os.chmod(tmp, 0o600)
         tmp.replace(self.path)
 
     def snapshot_path(self, name: str = "last") -> Path:
@@ -57,13 +94,17 @@ class StateStore:
 
     def save_snapshot(self, name: str = "last") -> Path:
         path = self.snapshot_path(name)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        data = self.load()
-        data["snapshot_name"] = name
-        data["snapshot_created_at"] = utc_now()
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
-        tmp.replace(path)
+        with self._locked():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = self.load()
+            data["snapshot_name"] = name
+            data["snapshot_created_at"] = utc_now()
+            tmp = path.with_suffix(".json.tmp")
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
+            os.chmod(tmp, 0o600)
+            tmp.replace(path)
         return path
 
     def load_snapshot(self, name: str = "last") -> list[Session]:
@@ -88,29 +129,30 @@ class StateStore:
 
     def upsert(self, session: Session) -> Session:
         validate_name(session.name)
-        data = self.load()
-        sessions = [Session.from_dict(item) for item in data["sessions"]]
-        for existing in sessions:
-            if existing.name == session.name and existing.number != session.number:
-                raise DuplicateName(f"session named {session.name!r} already exists")
-            if existing.number == session.number and existing.name != session.name:
-                raise StateError(f"session number {session.number} is already used")
-        replaced = False
-        next_sessions = []
-        for existing in sessions:
-            if existing.number == session.number:
+        with self._locked():
+            data = self.load()
+            sessions = [Session.from_dict(item) for item in data["sessions"]]
+            for existing in sessions:
+                if existing.name == session.name and existing.number != session.number:
+                    raise DuplicateName(f"session named {session.name!r} already exists")
+                if existing.number == session.number and existing.name != session.name:
+                    raise StateError(f"session number {session.number} is already used")
+            replaced = False
+            next_sessions = []
+            for existing in sessions:
+                if existing.number == session.number:
+                    next_sessions.append(session)
+                    replaced = True
+                else:
+                    next_sessions.append(existing)
+            if not replaced:
                 next_sessions.append(session)
-                replaced = True
-            else:
-                next_sessions.append(existing)
-        if not replaced:
-            next_sessions.append(session)
-        data["sessions"] = [item.to_dict() for item in next_sessions]
-        data["next_number"] = max(
-            int(data["next_number"]),
-            max((item.number for item in next_sessions), default=0) + 1,
-        )
-        self.save(data)
+            data["sessions"] = [item.to_dict() for item in next_sessions]
+            data["next_number"] = max(
+                int(data["next_number"]),
+                max((item.number for item in next_sessions), default=0) + 1,
+            )
+            self.save(data)
         return session
 
     def all(self) -> list[Session]:
@@ -144,93 +186,99 @@ class StateStore:
         local_agent: str | None = None,
     ) -> Session:
         validate_name(name)
-        data = self.load()
-        sessions = [Session.from_dict(item) for item in data["sessions"]]
-        if any(session.name == name for session in sessions):
-            raise DuplicateName(f"session named {name!r} already exists")
-        number = next_available_number(sessions)
-        now = utc_now()
-        session = Session(
-            number=number,
-            name=name,
-            harness=harness,
-            directory=str(directory.resolve()),
-            tmux_session=f"hc_{number}_{name}",
-            created_at=now,
-            updated_at=now,
-            local_model=local_model,
-            local_agent=local_agent,
-        )
-        data["next_number"] = max(int(data["next_number"]), number + 1)
-        data["sessions"].append(session.to_dict())
-        self.save(data)
+        with self._locked():
+            data = self.load()
+            sessions = [Session.from_dict(item) for item in data["sessions"]]
+            if any(session.name == name for session in sessions):
+                raise DuplicateName(f"session named {name!r} already exists")
+            number = next_available_number(sessions)
+            now = utc_now()
+            session = Session(
+                number=number,
+                name=name,
+                harness=harness,
+                directory=str(directory.resolve()),
+                tmux_session=f"hc_{number}_{name}",
+                created_at=now,
+                updated_at=now,
+                local_model=local_model,
+                local_agent=local_agent,
+            )
+            data["next_number"] = max(int(data["next_number"]), number + 1)
+            data["sessions"].append(session.to_dict())
+            self.save(data)
         return session
 
     def update_status(self, ident: str | int, status: str) -> Session:
-        data = self.load()
-        sessions = [Session.from_dict(item) for item in data["sessions"]]
-        target = self.resolve(ident)
-        updated = replace(target, status=status, updated_at=utc_now())
-        data["sessions"] = [
-            (updated if session.number == target.number else session).to_dict()
-            for session in sessions
-        ]
-        self.save(data)
+        with self._locked():
+            data = self.load()
+            sessions = [Session.from_dict(item) for item in data["sessions"]]
+            target = self.resolve(ident)
+            updated = replace(target, status=status, updated_at=utc_now())
+            data["sessions"] = [
+                (updated if session.number == target.number else session).to_dict()
+                for session in sessions
+            ]
+            self.save(data)
         return updated
 
     def rename(self, ident: str | int, new_name: str) -> tuple[Session, Session]:
         validate_name(new_name)
-        data = self.load()
-        sessions = [Session.from_dict(item) for item in data["sessions"]]
-        target = self.resolve(ident)
-        if any(
-            session.name == new_name and session.number != target.number
-            for session in sessions
-        ):
-            raise DuplicateName(f"session named {new_name!r} already exists")
-        updated = replace(
-            target,
-            name=new_name,
-            tmux_session=f"hc_{target.number}_{new_name}",
-            updated_at=utc_now(),
-        )
-        data["sessions"] = [
-            (updated if session.number == target.number else session).to_dict()
-            for session in sessions
-        ]
-        self.save(data)
+        with self._locked():
+            data = self.load()
+            sessions = [Session.from_dict(item) for item in data["sessions"]]
+            target = self.resolve(ident)
+            if any(
+                session.name == new_name and session.number != target.number
+                for session in sessions
+            ):
+                raise DuplicateName(f"session named {new_name!r} already exists")
+            updated = replace(
+                target,
+                name=new_name,
+                tmux_session=f"hc_{target.number}_{new_name}",
+                updated_at=utc_now(),
+            )
+            data["sessions"] = [
+                (updated if session.number == target.number else session).to_dict()
+                for session in sessions
+            ]
+            self.save(data)
         return target, updated
 
     def delete(self, ident: str | int) -> Session:
-        target = self.resolve(ident)
-        data = self.load()
-        sessions = [Session.from_dict(item) for item in data["sessions"]]
-        data["sessions"] = [
-            session.to_dict() for session in sessions if session.number != target.number
-        ]
-        self.save(data)
+        with self._locked():
+            target = self.resolve(ident)
+            data = self.load()
+            sessions = [Session.from_dict(item) for item in data["sessions"]]
+            data["sessions"] = [
+                session.to_dict() for session in sessions if session.number != target.number
+            ]
+            self.save(data)
         return target
 
     def clear(self) -> list[Session]:
-        data = self.load()
-        sessions = [Session.from_dict(item) for item in data["sessions"]]
-        data["sessions"] = []
-        self.save(data)
+        with self._locked():
+            data = self.load()
+            sessions = [Session.from_dict(item) for item in data["sessions"]]
+            data["sessions"] = []
+            self.save(data)
         return sessions
 
     def prune(self, keep: Callable[[Session], bool]) -> list[Session]:
-        data = self.load()
-        sessions = [Session.from_dict(item) for item in data["sessions"]]
-        kept = []
-        removed = []
-        for session in sessions:
-            if keep(session):
-                kept.append(session)
-            else:
-                removed.append(session)
-        if removed:
-            data["sessions"] = [session.to_dict() for session in kept]
-            self.save(data)
+        with self._locked():
+            data = self.load()
+            sessions = [Session.from_dict(item) for item in data["sessions"]]
+            kept = []
+            removed = []
+            for session in sessions:
+                if keep(session):
+                    kept.append(session)
+                else:
+                    removed.append(session)
+            if removed:
+                data["sessions"] = [session.to_dict() for session in kept]
+                self.save(data)
         return removed
 
 

@@ -5,8 +5,8 @@ description = "Tmux-backed agent session harness"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "mcp>=1.20.0",
-    "pyyaml>=6.0",
+    "mcp>=1.20.0,<2",
+    "pyyaml>=6.0,<7",
 ]
 
 [project.scripts]

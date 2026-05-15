@@ -77,6 +77,25 @@ others.
 harness's job, via its own config file. Whatever MCP servers your harness
 already has access to come along for free.
 
+### Trust model
+
+`hc-mcp` is a **same-user trust boundary**. Any process that can connect
+to it (typically every coding agent you've configured to use it) can:
+
+- list every tracked session and its working directory,
+- send arbitrary text into any pane via `message_hc_agent` / `handoff`,
+- update any session's "focus" string.
+
+In practice this means: **if you wire `hc-mcp` into agent A, and agent A
+is compromised by prompt injection from a webpage or untrusted file, A
+can drive agent B's session.** Agent B's blast radius is whatever
+permissions B was launched with — and if B was launched with `--yolo`,
+that's full shell access without sandbox or approval prompts.
+
+Mitigations: only wire `hc-mcp` into agents you trust to coordinate
+others, treat `--yolo` as opt-in per agent, and don't run `hc-mcp` on
+shared/multi-user hosts.
+
 ## Layout
 
 ```

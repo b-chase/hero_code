@@ -116,7 +116,17 @@ def build_parser(argv: list[str] | None = None) -> argparse.ArgumentParser:
         help="use opencode against the local llama-server registered in local_brain",
     )
     parser.add_argument("--shell", action="store_true", help="track a regular shell instead of an agent")
-    parser.add_argument("--yolo", action="store_true", help="use harness-specific bypass mode")
+    parser.add_argument(
+        "--yolo",
+        action="store_true",
+        help=(
+            "disable approval prompts and sandbox in the underlying harness "
+            "(codex: --dangerously-bypass-approvals-and-sandbox; "
+            "claude: --dangerously-skip-permissions). Only use in trusted "
+            "directories. Combined with hc-mcp, a compromised peer agent "
+            "can drive a --yolo agent to arbitrary RCE."
+        ),
+    )
     parser.add_argument("--prompt", help="initial prompt for a new agent")
     parser.add_argument("--resume", action="store_true", help="resume the harness's last session")
     parser.add_argument("-j", "--join", action="store_true", help="attach after creating")
@@ -335,16 +345,25 @@ def restore_sessions_from_snapshot(store: StateStore, name: str = "last") -> lis
 
 
 def cmd_install(args: argparse.Namespace, store: StateStore) -> int:
+    # Resolve the project root from this file's location, NOT from cwd.
+    # Layout: <project_root>/src/hero_code/cli.py
+    project_root = Path(__file__).resolve().parent.parent.parent
+    if not (project_root / "pyproject.toml").is_file():
+        raise SystemExit(
+            f"cmd_install: expected pyproject.toml at {project_root}; "
+            "hc install only works from an editable checkout of hero_code."
+        )
+
     bin_dir = Path.home() / ".local" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    scripts_dir = Path.cwd() / "scripts"
+    scripts_dir = project_root / "scripts"
     scripts_dir.mkdir(exist_ok=True)
     installed = []
     for command in ("hc", "hc-mcp"):
         source = scripts_dir / command
         source.write_text(
             "#!/bin/sh\n"
-            f"exec uv run --project {sh_quote(Path.cwd())} {command} \"$@\"\n"
+            f"exec uv run --project {sh_quote(project_root)} {command} \"$@\"\n"
         )
         source.chmod(0o755)
         target = bin_dir / command

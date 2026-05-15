@@ -104,7 +104,11 @@ def rename(old_session: Session, new_session: Session) -> None:
 def send_text(session: Session, text: str, enter: bool = True) -> None:
     if not has_session(session.tmux_session):
         raise TmuxError(f"tmux session is not running: {session.tmux_session}")
-    run_tmux(["send-keys", "-t", session.tmux_session, text])
+    # `-l` forces literal interpretation so payloads like "C-c", "Enter", or
+    # "q" reach the target pane as text rather than as named keys. `--` ends
+    # tmux's own option parsing so a leading "-" in the payload isn't taken
+    # as a flag.
+    run_tmux(["send-keys", "-l", "-t", session.tmux_session, "--", text])
     if enter:
         run_tmux(["send-keys", "-t", session.tmux_session, "Enter"])
 
@@ -135,11 +139,35 @@ def install_tmux_config() -> Path:
 
     tmux_conf = Path.home() / ".tmux.conf"
     source_line = f"source-file {shlex.quote(str(snippet))}"
-    existing = tmux_conf.read_text().splitlines() if tmux_conf.exists() else []
-    if source_line not in existing:
-        with tmux_conf.open("a") as handle:
-            if existing and existing[-1].strip():
-                handle.write("\n")
-            handle.write(source_line + "\n")
+    _replace_marker_block(
+        tmux_conf,
+        begin="# >>> hero_code >>>",
+        end="# <<< hero_code <<<",
+        body=source_line,
+    )
     run_tmux(["source-file", str(snippet)], check=False)
     return snippet
+
+
+def _replace_marker_block(path: Path, *, begin: str, end: str, body: str) -> None:
+    """Replace (or insert) a marker-delimited block in `path`.
+
+    Makes the install idempotent and makes an uninstall a one-liner
+    (delete everything between the markers, inclusive).
+    """
+    block = "\n".join([begin, body, end])
+    if not path.exists():
+        path.write_text(block + "\n")
+        return
+    existing = path.read_text()
+    lines = existing.splitlines()
+    try:
+        start = lines.index(begin)
+        stop = lines.index(end, start)
+    except ValueError:
+        # No existing block — append.
+        sep = "" if existing.endswith("\n") else "\n"
+        path.write_text(existing + sep + block + "\n")
+        return
+    new_lines = lines[:start] + block.splitlines() + lines[stop + 1 :]
+    path.write_text("\n".join(new_lines) + ("\n" if existing.endswith("\n") else ""))
