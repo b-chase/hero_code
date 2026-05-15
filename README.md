@@ -1,0 +1,94 @@
+# Hero Code
+
+Hero Code (`hc`) is a harness for running multiple coding agents
+(Claude Code, Codex, OpenCode) against a shared local llama-server, with
+named tmux sessions and an `hc` CLI. It's the connective tissue between
+several agent harnesses, a local model serving stack, and a tmux-based
+multiplexing UI — so you can fan out work across named agents, switch
+between them, and message them programmatically over MCP.
+
+## Status
+
+Personal tool, public for reference and discussion. Vibe-coded with heavy
+AI assistance — the architecture and design calls are mine, but a lot of
+the typing was done by the agents this repo orchestrates. That's the point.
+Expect rough edges and personal-workflow assumptions; PRs and forks welcome
+but don't expect long-term API stability.
+
+## Quick Start
+
+```sh
+uv run hc install
+hc dave --codex --prompt "Inspect this project" -j
+hc ls
+hc cc
+```
+
+New sessions start in the current directory. A bare identifier joins an
+existing session, or creates one with the configured default harness.
+
+## How `hc --local` resolves a model
+
+`hc --local` runs the [opencode](https://opencode.ai) harness against a
+locally-served model. The resolution chain:
+
+```
+hc <name> --local
+    │
+    ├─ GET {local_base_url}/v1/models   ← whatever llama-server is running
+    │       returns { data: [ { id: "<server_alias>", ... } ] }
+    │
+    ├─ Look up <server_alias> in {local_brain_repo}/models.yaml
+    │       finds { opencode_model: "...", harness_agent: "..." }
+    │
+    └─ Launch:  opencode <cwd> --model <opencode_model> [--agent <harness_agent>]
+```
+
+`local_base_url` and `local_brain_repo` are configurable in
+`~/.config/hero_code/config.json`. Defaults:
+
+- `local_base_url`: `http://127.0.0.1:8012/v1`
+- `local_brain_repo`: `~/projects/local_brain`
+
+The `local_brain` registry is an optional sibling repo that pins which
+locally-served models are considered "blessed" for agent work. If you don't
+use `--local`, you don't need it.
+
+## Harnesses
+
+| Flag | Tool | Notes |
+|---|---|---|
+| `--codex` | OpenAI Codex CLI | default if no flag given |
+| `--claude` | Anthropic Claude Code | passes `--name <session>` |
+| `--opencode` | opencode | use `--local` to route through the registry |
+| `--shell` | login shell | no agent — just a named tmux pane |
+
+`--yolo` enables each harness's bypass-permissions mode (where supported).
+`--resume` continues the harness's last session.
+
+## MCP
+
+Hero Code ships its own MCP server (`hc-mcp`) that exposes the running
+session list, focus updates, and inter-agent message-sending as tools.
+Wire it into any MCP-capable harness's config to let one agent coordinate
+others.
+
+`hc` does not configure MCP on the agents it spawns — that's each
+harness's job, via its own config file. Whatever MCP servers your harness
+already has access to come along for free.
+
+## Layout
+
+```
+src/hero_code/
+  cli.py          # argparse + command dispatch
+  config.py       # state/config home, defaults
+  harness.py      # build per-harness launch argv, resolve --local
+  models.py       # Session dataclass, Harness type alias
+  state.py        # JSON-backed session store
+  tmux.py         # tmux wrapper, session lifecycle
+  mcp_server.py   # FastMCP server exposing hc-mcp tools
+```
+
+Tests in `tests/` cover the state store, harness argv construction, and
+MCP tool surface.

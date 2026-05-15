@@ -1,0 +1,258 @@
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Callable
+
+from .config import state_home
+from .models import Harness, Session
+
+
+NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+
+
+class StateError(RuntimeError):
+    pass
+
+
+class NotFound(StateError):
+    pass
+
+
+class DuplicateName(StateError):
+    pass
+
+
+class StateStore:
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = root or state_home()
+        self.path = self.root / "sessions.json"
+
+    def load(self) -> dict[str, Any]:
+        if not self.path.exists():
+            return {"next_number": 1, "sessions": []}
+        try:
+            data = json.loads(self.path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise StateError(f"cannot read state file {self.path}: {exc}") from exc
+        data.setdefault("next_number", 1)
+        data.setdefault("sessions", [])
+        return data
+
+    def save(self, data: dict[str, Any]) -> None:
+        self.root.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        tmp.replace(self.path)
+
+    def snapshot_path(self, name: str = "last") -> Path:
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", name)
+        return self.root / "snapshots" / f"{safe}.json"
+
+    def has_snapshot(self, name: str = "last") -> bool:
+        return self.snapshot_path(name).exists()
+
+    def save_snapshot(self, name: str = "last") -> Path:
+        path = self.snapshot_path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = self.load()
+        data["snapshot_name"] = name
+        data["snapshot_created_at"] = utc_now()
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+        tmp.replace(path)
+        return path
+
+    def load_snapshot(self, name: str = "last") -> list[Session]:
+        path = self.snapshot_path(name)
+        if not path.exists():
+            raise NotFound(f"no Hero Code snapshot found for {name!r}")
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            raise StateError(f"cannot read snapshot {path}: {exc}") from exc
+        return [Session.from_dict(item) for item in data.get("sessions", [])]
+
+    def archive_snapshot(self, name: str = "last") -> Path | None:
+        path = self.snapshot_path(name)
+        if not path.exists():
+            return None
+        archive_dir = self.root / "snapshots" / "archive"
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        archived = archive_dir / f"{path.stem}-{utc_filename_now()}.json"
+        path.replace(archived)
+        return archived
+
+    def upsert(self, session: Session) -> Session:
+        validate_name(session.name)
+        data = self.load()
+        sessions = [Session.from_dict(item) for item in data["sessions"]]
+        for existing in sessions:
+            if existing.name == session.name and existing.number != session.number:
+                raise DuplicateName(f"session named {session.name!r} already exists")
+            if existing.number == session.number and existing.name != session.name:
+                raise StateError(f"session number {session.number} is already used")
+        replaced = False
+        next_sessions = []
+        for existing in sessions:
+            if existing.number == session.number:
+                next_sessions.append(session)
+                replaced = True
+            else:
+                next_sessions.append(existing)
+        if not replaced:
+            next_sessions.append(session)
+        data["sessions"] = [item.to_dict() for item in next_sessions]
+        data["next_number"] = max(
+            int(data["next_number"]),
+            max((item.number for item in next_sessions), default=0) + 1,
+        )
+        self.save(data)
+        return session
+
+    def all(self) -> list[Session]:
+        return [Session.from_dict(item) for item in self.load()["sessions"]]
+
+    def resolve(self, ident: str | int) -> Session:
+        ident_s = str(ident)
+        matches = [
+            session
+            for session in self.all()
+            if str(session.number) == ident_s or session.name == ident_s
+        ]
+        if not matches:
+            raise NotFound(f"no Hero Code session found for {ident_s!r}")
+        if len(matches) > 1:
+            raise StateError(f"ambiguous session identifier {ident_s!r}")
+        return matches[0]
+
+    def get_optional(self, ident: str | int) -> Session | None:
+        try:
+            return self.resolve(ident)
+        except NotFound:
+            return None
+
+    def create(
+        self,
+        name: str,
+        harness: Harness,
+        directory: Path,
+        local_model: str | None = None,
+        local_agent: str | None = None,
+    ) -> Session:
+        validate_name(name)
+        data = self.load()
+        sessions = [Session.from_dict(item) for item in data["sessions"]]
+        if any(session.name == name for session in sessions):
+            raise DuplicateName(f"session named {name!r} already exists")
+        number = next_available_number(sessions)
+        now = utc_now()
+        session = Session(
+            number=number,
+            name=name,
+            harness=harness,
+            directory=str(directory.resolve()),
+            tmux_session=f"hc_{number}_{name}",
+            created_at=now,
+            updated_at=now,
+            local_model=local_model,
+            local_agent=local_agent,
+        )
+        data["next_number"] = max(int(data["next_number"]), number + 1)
+        data["sessions"].append(session.to_dict())
+        self.save(data)
+        return session
+
+    def update_status(self, ident: str | int, status: str) -> Session:
+        data = self.load()
+        sessions = [Session.from_dict(item) for item in data["sessions"]]
+        target = self.resolve(ident)
+        updated = replace(target, status=status, updated_at=utc_now())
+        data["sessions"] = [
+            (updated if session.number == target.number else session).to_dict()
+            for session in sessions
+        ]
+        self.save(data)
+        return updated
+
+    def rename(self, ident: str | int, new_name: str) -> tuple[Session, Session]:
+        validate_name(new_name)
+        data = self.load()
+        sessions = [Session.from_dict(item) for item in data["sessions"]]
+        target = self.resolve(ident)
+        if any(
+            session.name == new_name and session.number != target.number
+            for session in sessions
+        ):
+            raise DuplicateName(f"session named {new_name!r} already exists")
+        updated = replace(
+            target,
+            name=new_name,
+            tmux_session=f"hc_{target.number}_{new_name}",
+            updated_at=utc_now(),
+        )
+        data["sessions"] = [
+            (updated if session.number == target.number else session).to_dict()
+            for session in sessions
+        ]
+        self.save(data)
+        return target, updated
+
+    def delete(self, ident: str | int) -> Session:
+        target = self.resolve(ident)
+        data = self.load()
+        sessions = [Session.from_dict(item) for item in data["sessions"]]
+        data["sessions"] = [
+            session.to_dict() for session in sessions if session.number != target.number
+        ]
+        self.save(data)
+        return target
+
+    def clear(self) -> list[Session]:
+        data = self.load()
+        sessions = [Session.from_dict(item) for item in data["sessions"]]
+        data["sessions"] = []
+        self.save(data)
+        return sessions
+
+    def prune(self, keep: Callable[[Session], bool]) -> list[Session]:
+        data = self.load()
+        sessions = [Session.from_dict(item) for item in data["sessions"]]
+        kept = []
+        removed = []
+        for session in sessions:
+            if keep(session):
+                kept.append(session)
+            else:
+                removed.append(session)
+        if removed:
+            data["sessions"] = [session.to_dict() for session in kept]
+            self.save(data)
+        return removed
+
+
+def utc_now() -> str:
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def utc_filename_now() -> str:
+    return datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
+def validate_name(name: str) -> None:
+    if not NAME_RE.fullmatch(name):
+        raise StateError(
+            "session names must start with a letter and contain only letters, "
+            "numbers, underscores, and hyphens"
+        )
+
+
+def next_available_number(sessions: list[Session]) -> int:
+    used = {session.number for session in sessions}
+    number = 1
+    while number in used:
+        number += 1
+    return number

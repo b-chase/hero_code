@@ -1,0 +1,27 @@
+[project]
+name = "hero-code"
+version = "0.1.0"
+description = "Tmux-backed agent session harness"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.20.0",
+    "pyyaml>=6.0",
+]
+
+[project.scripts]
+hc = "hero_code.cli:main"
+hc-mcp = "hero_code.mcp_server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
