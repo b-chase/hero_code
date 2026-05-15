@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal, get_args
@@ -7,6 +8,14 @@ from typing import Any, Literal, get_args
 
 Harness = Literal["codex", "claude", "opencode", "shell"]
 _VALID_HARNESSES = frozenset(get_args(Harness))
+
+# Session names are used directly inside the tmux target id
+# (`hc_{number}_{name}`), so the canonical form must be restrictive enough
+# that target strings can't be hijacked into tmux's `.`-delimited
+# session.window.pane syntax or shell-meta territory. Lives here (rather
+# than in state.py) so `Session.from_dict` can re-apply it on load without
+# importing from state.py, which would be a cycle.
+NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 
 class MalformedSession(ValueError):
@@ -37,10 +46,24 @@ class Session:
         except (KeyError, TypeError, ValueError) as exc:
             raise MalformedSession(f"malformed session record: {exc}") from exc
 
+        # Re-apply the create-time name regex. The tmux_session check below
+        # only enforces tmux_session == f"hc_{number}_{name}", which is
+        # *derived from name* — so without this check, a tampered name like
+        # "../evil" would pass through as long as the persisted tmux_session
+        # matched. That `name` then flows into tmux target strings where
+        # tmux's `.` window/pane separator can redirect the operation.
+        if not NAME_RE.fullmatch(name):
+            raise MalformedSession(
+                f"session name {name!r} fails canonical form "
+                f"({NAME_RE.pattern}); refusing to load tampered state"
+            )
+
+        if number < 1:
+            raise MalformedSession(f"session number must be >= 1, got {number}")
+
         # Re-derive the canonical tmux_session and refuse to trust persisted
         # values that don't match. The tmux_session is used directly as a
-        # tmux target id, so a tampered state file could otherwise be used
-        # to redirect hc-mcp messaging at an arbitrary tmux session.
+        # tmux target id.
         expected_tmux_session = f"hc_{number}_{name}"
         if tmux_session != expected_tmux_session:
             raise MalformedSession(

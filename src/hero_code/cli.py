@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from dataclasses import replace
 
-from .config import load_config
+from .config import ConfigError, load_config
 from .harness import (
     HarnessError,
     agent_command,
@@ -15,7 +15,7 @@ from .harness import (
     resolve_local_target,
     shell_command_with_env,
 )
-from .models import Harness, Session
+from .models import Harness, MalformedSession, Session
 from .state import NotFound, StateError, StateStore
 from . import tmux
 
@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     store = StateStore()
     try:
         return dispatch(args, store)
-    except (HarnessError, StateError, tmux.TmuxError) as exc:
+    except (HarnessError, StateError, tmux.TmuxError, ConfigError, MalformedSession) as exc:
         print(f"hc: {exc}", file=sys.stderr)
         return 1
 

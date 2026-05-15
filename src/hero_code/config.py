@@ -48,17 +48,26 @@ class Config:
     local_brain_repo: str = DEFAULT_LOCAL_BRAIN_REPO
 
 
+class ConfigError(RuntimeError):
+    pass
+
+
 def load_config() -> Config:
     path = config_home() / "config.json"
     if not path.exists():
         return Config()
     try:
         data: dict[str, Any] = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return Config()
+    except OSError as exc:
+        raise ConfigError(f"cannot read {path}: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"{path} is not valid JSON: {exc}") from exc
     harness = data.get("default_harness", DEFAULT_HARNESS)
     if harness not in ("codex", "claude", "opencode"):
-        harness = DEFAULT_HARNESS
+        raise ConfigError(
+            f"{path}: default_harness must be one of "
+            f"'codex', 'claude', 'opencode'; got {harness!r}"
+        )
     return Config(
         default_harness=harness,
         local_base_url=str(data.get("local_base_url", DEFAULT_LOCAL_BASE_URL)),

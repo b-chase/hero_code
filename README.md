@@ -92,6 +92,14 @@ can drive agent B's session.** Agent B's blast radius is whatever
 permissions B was launched with — and if B was launched with `--yolo`,
 that's full shell access without sandbox or approval prompts.
 
+`message_hc_agent` sends payloads to tmux in literal mode (`send-keys -l`)
+so strings like `"C-c"` or `"Enter"` reach the target pane as text rather
+than named keys. Raw control bytes (`\x03`, `\n`, etc.) embedded in the
+payload, however, still reach the target pane as bytes — "literal" closes
+the named-key class of injection, not the byte-level one. Treat any
+process that can call `message_hc_agent` as able to send any keystroke
+to any tracked pane.
+
 Mitigations: only wire `hc-mcp` into agents you trust to coordinate
 others, treat `--yolo` as opt-in per agent, and don't run `hc-mcp` on
 shared/multi-user hosts.

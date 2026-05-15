@@ -11,10 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .config import state_home
-from .models import Harness, Session
-
-
-NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
+from .models import NAME_RE, Harness, Session
 
 
 class StateError(RuntimeError):
