@@ -12,6 +12,14 @@ dependencies = [
 [project.scripts]
 hc = "hero_code.cli:main"
 hc-mcp = "hero_code.mcp_server:main"
+hc-tool = "hero_code.cmd_prime_tool:main"
+hc-hook-session-start = "hero_code.hooks:session_start_main"
+hc-hook-project-wiki = "hero_code.hooks:project_wiki_main"
+hc-hook-post-compact = "hero_code.hooks:post_compact_main"
+hc-hook-gemini-session-start = "hero_code.hooks:gemini_session_start_main"
+hc-hook-gemini-pre-compress = "hero_code.hooks:gemini_precompress_main"
+hc-hook-antigravity-pre-invocation = "hero_code.hooks:antigravity_pre_invocation_main"
+hc-hook-opencode = "hero_code.hooks:opencode_hook_main"
 
 [dependency-groups]
 dev = [
@@ -21,6 +29,9 @@ dev = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.sdist.force-include]
+"src/hero_code/skills" = "src/hero_code/skills"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,0 +1,24 @@
+ [38;2;245;158;11m⚠ tmux extended-keys-format is xterm. Pi works best with csi-u. Add `set -g
+[39m [38;2;245;158;11mextended-keys-format csi-u` to ~/.tmux.conf and restart tmux.[39m
+
+[48;2;26;26;31m
+  Call the hc_whoami tool and report exactly what it returns, then stop.
+
+
+[48;2;13;13;16m  [38;2;161;161;170mwhoami[38;2;113;113;122m · [38;2;125;168;118mdone[39m
+
+  [38;2;161;161;170m{"name": "psmoke", "number": "11", "harness": "prime_agent", "directory":
+[39m  [38;2;161;161;170m"/work/hero_code", "tmux_session": "hc_11_psmoke",
+[39m  [38;2;161;161;170m"spawned_by": "helga", "family_id": "", "parent_session": "", "ephemeral":
+[39m  [38;2;161;161;170mfalse}
+[39m
+
+[49m {"name": "psmoke", "number": "11", "harness": "prime_agent", "directory":
+ "/work/hero_code", "tmux_session": "hc_11_psmoke",
+ "spawned_by": "helga", "family_id": "", "parent_session": "", "ephemeral":
+ false}
+
+[48;2;26;26;31m
+ >  [7m [0m[38;2;113;113;122m[48;2;26;26;31mTry "refactor @<filepath>"[39m
+
+[38;2;113;113;122m[49m←[38;2;161;161;170m agents/resume[39m  Gemma4 12B QAT • high                                 5.5k (4%)

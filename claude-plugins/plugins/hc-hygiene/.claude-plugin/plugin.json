@@ -1,0 +1,15 @@
+{
+  "name": "hc-hygiene",
+  "version": "0.1.0",
+  "description": "Codebase hygiene skills: audit and clean up work that does not earn its place.",
+  "author": {
+    "name": "Hero Code"
+  },
+  "keywords": [
+    "hygiene",
+    "tests",
+    "refactoring",
+    "dead-code",
+    "scope-control"
+  ]
+}

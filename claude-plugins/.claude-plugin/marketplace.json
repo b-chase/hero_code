@@ -1,0 +1,23 @@
+{
+  "name": "hero-code-local",
+  "description": "Local Claude Code plugins developed alongside Hero Code.",
+  "owner": {
+    "name": "Hero Code"
+  },
+  "plugins": [
+    {
+      "name": "hc-brief",
+      "source": "./plugins/hc-brief",
+      "description": "A lightweight, always-on communication profile for Claude Code sessions.",
+      "version": "0.1.0",
+      "category": "productivity"
+    },
+    {
+      "name": "hc-hygiene",
+      "source": "./plugins/hc-hygiene",
+      "description": "Codebase hygiene skills: audit and clean up work that does not earn its place.",
+      "version": "0.1.0",
+      "category": "productivity"
+    }
+  ]
+}
